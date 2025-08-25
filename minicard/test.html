@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>增强版 WebRTC 客户端</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            font-family: Arial, sans-serif;
+            background: #f0f2f5;
+        }
+
+        #container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .video-container {
+            position: relative;
+            width: 100%;
+            height: 60vh;
+            background: #000;
+            border-radius: 8px;
+            overflow: hidden;
+            margin-bottom: 20px;
+        }
+
+        #localVideo {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        #remoteVideo {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 300px;
+            height: 200px;
+            border: 2px solid #fff;
+            border-radius: 4px;
+            object-fit: cover;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+        }
+
+        .control-panel {
+            background: #fff;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+
+        .status-bar {
+            padding: 10px;
+            background: #e9ecef;
+            border-radius: 4px;
+            margin-bottom: 15px;
+            font-size: 14px;
+        }
+
+        .button-group {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+            gap: 10px;
+        }
+
+        button {
+            padding: 10px;
+            border: none;
+            border-radius: 4px;
+            background: #007bff;
+            color: white;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        button:hover {
+            background: #0056b3;
+        }
+
+        button:disabled {
+            background: #6c757d;
+            cursor: not-allowed;
+        }
+
+        .advanced-controls {
+            margin-top: 20px;
+            border-top: 1px solid #dee2e6;
+            padding-top: 15px;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <div class="video-container">
+            <video id="localVideo" autoplay playsinline muted></video>
+            <video id="remoteVideo" autoplay playsinline></video>
+        </div>
+
+        <div class="control-panel">
+            <div class="status-bar" id="status">状态: 未连接</div>
+            
+            <div class="button-group">
+                <button id="btnConnect" onclick="connectToServer()">连接服务器</button>
+                <button id="btnScreen" onclick="toggleScreenShare()" disabled>共享屏幕</button>
+                <button id="btnRecord" onclick="toggleRecording()" disabled>开始录制</button>
+                <button id="btnDisconnect" onclick="disconnect()" disabled>断开连接</button>
+            </div>
+
+            <div class="advanced-controls">
+                <div class="button-group">
+                    <button onclick="sendControlCommand('zoom_in')" disabled>放大</button>
+                    <button onclick="sendControlCommand('zoom_out')" disabled>缩小</button>
+                    <button onclick="sendControlCommand('focus_lock')" disabled>对焦锁定</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 连接状态管理对象
+        const connection = {
+            ws: null,
+            pc: null,
+            dataChannel: null,
+            mediaStream: null,
+            mediaRecorder: null,
+            recordedChunks: [],
+            config: {
+                iceServers: [
+                    { urls: 'stun:stun.l.google.com:19302' },
+                    { 
+                        urls: 'turn:your-turn-server.com:3478',
+                        username: 'your_username',
+                        credential: 'your_password'
+                    }
+                ],
+                iceTransportPolicy: 'all'
+            }
+        };
+
+        // 状态显示管理
+        function updateStatus(text) {
+            document.getElementById('status').textContent = `状态: ${text}`;
+            console.log(`[状态] ${text}`);
+        }
+
+        // 按钮状态控制
+        function updateButtonStates() {
+            const isConnected = connection.pc?.connectionState === 'connected';
+            const isDisconnected = !connection.ws || connection.ws.readyState === WebSocket.CLOSED;
+            
+            document.getElementById('btnConnect').disabled = !isDisconnected;
+            document.getElementById('btnScreen').disabled = !isConnected;
+            document.getElementById('btnRecord').disabled = !isConnected;
+            document.getElementById('btnDisconnect').disabled = isDisconnected;
+            
+            document.querySelectorAll('.advanced-controls button').forEach(btn => {
+                btn.disabled = !isConnected;
+            });
+        }
+
+        // WebSocket 连接管理
+        async function connectWebSocket(url) {
+            return new Promise((resolve, reject) => {
+                const ws = new WebSocket(url);
+                const timeout = setTimeout(() => {
+                    reject(new Error('连接超时'));
+                    ws.close();
+                }, 10000);
+
+                ws.onopen = () => {
+                    clearTimeout(timeout);
+                    resolve(ws);
+                };
+
+                ws.onerror = (err) => {
+                    clearTimeout(timeout);
+                    reject(new Error('连接失败'));
+                };
+            });
+        }
+
+        // 主连接函数
+        async function connectToServer() {
+            try {
+                cleanup(); // 清理旧连接
+                
+                const serverIp = prompt('请输入服务器 IP 地址:', '192.168.1.14');
+                if (!serverIp) return;
+
+                updateStatus('正在连接信令服务器...');
+                connection.ws = await connectWebSocket(`ws://${serverIp}:3000`);
+                setupWebSocketHandlers();
+                
+                updateStatus('正在初始化媒体连接...');
+                connection.pc = new RTCPeerConnection(connection.config);
+                setupPeerConnectionHandlers();
+
+                await createInitialOffer();
+                updateButtonStates();
+
+            } catch (err) {
+                console.error('连接失败:', err);
+                alert(`连接错误: ${err.message}`);
+                cleanup();
+            }
+        }
+
+        // 配置 WebSocket 处理器
+        function setupWebSocketHandlers() {
+            connection.ws.onmessage = async (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    switch (data.type) {
+                        case 'answer':
+                            await handleAnswer(data);
+                            break;
+                        case 'candidate':
+                            await handleCandidate(data);
+                            break;
+                        default:
+                            console.warn('未知消息类型:', data.type);
+                    }
+                } catch (err) {
+                    console.error('消息处理失败:', err);
+                }
+            };
+
+            connection.ws.onclose = () => {
+                updateStatus('信令连接已关闭');
+                cleanup();
+            };
+
+            connection.ws.onerror = (err) => {
+                console.error('信令错误:', err);
+                cleanup();
+            };
+        }
+
+        // 配置 PeerConnection 处理器
+        function setupPeerConnectionHandlers() {
+            connection.pc.onicecandidate = (event) => {
+                if (event.candidate) {
+                    connection.ws.send(JSON.stringify({
+                        type: 'candidate',
+                        candidate: {
+                            candidate: event.candidate.candidate,
+                            sdpMid: event.candidate.sdpMid,
+                            sdpMLineIndex: event.candidate.sdpMLineIndex
+                        }
+                    }));
+                }
+            };
+
+            connection.pc.ontrack = (event) => {
+                const remoteVideo = document.getElementById('remoteVideo');
+                if (!remoteVideo.srcObject) {
+                    remoteVideo.srcObject = new MediaStream();
+                }
+                remoteVideo.srcObject.addTrack(event.track);
+                updateStatus('已接收远程视频流');
+            };
+
+            connection.pc.onconnectionstatechange = () => {
+                updateStatus(`连接状态: ${connection.pc.connectionState}`);
+                updateButtonStates();
+            };
+        }
+
+        // 创建初始 Offer
+        async function createInitialOffer() {
+            try {
+                const offer = await connection.pc.createOffer({
+                    offerToReceiveVideo: true,
+                    offerToReceiveAudio: true
+                });
+                
+                await connection.pc.setLocalDescription(offer);
+                connection.ws.send(JSON.stringify({
+                    type: 'offer',
+                    sdp: offer.sdp
+                }));
+                
+                updateStatus('已发送连接请求');
+
+            } catch (err) {
+                throw new Error(`创建Offer失败: ${err.message}`);
+            }
+        }
+
+        // 处理 Answer
+        async function handleAnswer(data) {
+            try {
+                await connection.pc.setRemoteDescription(
+                    new RTCSessionDescription({ type: 'answer', sdp: data.sdp })
+                );
+                updateStatus('连接协商完成');
+            } catch (err) {
+                throw new Error(`处理Answer失败: ${err.message}`);
+            }
+        }
+
+        // 处理 Candidate
+        async function handleCandidate(data) {
+            try {
+                await connection.pc.addIceCandidate(
+                    new RTCIceCandidate(data.candidate)
+                );
+            } catch (err) {
+                console.warn('添加候选失败:', err);
+            }
+        }
+
+        // 屏幕共享功能
+        async function toggleScreenShare() {
+            try {
+                if (!connection.mediaStream || connection.mediaStream.getVideoTracks().length === 0) {
+                    // 如果没有视频流，获取屏幕共享流
+                    const stream = await navigator.mediaDevices.getDisplayMedia({
+                        video: true,
+                        audio: true
+                    });
+                    
+                    connection.mediaStream = stream;
+                    document.getElementById('localVideo').srcObject = stream;
+                    
+                    // 将视频轨道添加到 PeerConnection
+                    stream.getTracks().forEach(track => {
+                        connection.pc.addTrack(track, stream);
+                    });
+                    
+                    // 监听流结束事件
+                    stream.getVideoTracks()[0].onended = () => {
+                        updateStatus('屏幕共享已结束');
+                        if (connection.mediaStream) {
+                            connection.mediaStream.getTracks().forEach(track => track.stop());
+                            connection.mediaStream = null;
+                        }
+                        document.getElementById('localVideo').srcObject = null;
+                    };
+                    
+                    updateStatus('屏幕共享已启动');
+                    document.getElementById('btnScreen').textContent = '停止共享';
+                } else {
+                    // 如果已经在共享屏幕，则停止共享
+                    if (connection.mediaStream) {
+                        connection.mediaStream.getTracks().forEach(track => track.stop());
+                        connection.mediaStream = null;
+                    }
+                    document.getElementById('localVideo').srcObject = null;
+                    updateStatus('屏幕共享已停止');
+                    document.getElementById('btnScreen').textContent = '共享屏幕';
+                }
+            } catch (err) {
+                console.error('屏幕共享失败:', err);
+                updateStatus('屏幕共享失败: ' + err.message);
+            }
+        }
+
+        // 录制功能
+        async function toggleRecording() {
+            try {
+                if (!connection.mediaRecorder) {
+                    // 如果没有在录制，则开始录制
+                    const stream = document.getElementById('localVideo').srcObject;
+                    if (!stream) {
+                        throw new Error('没有可录制的视频流');
+                    }
+                    
+                    connection.recordedChunks = [];
+                    connection.mediaRecorder = new MediaRecorder(stream, {
+                        mimeType: 'video/webm;codecs=vp9,opus'
+                    });
+                    
+                    connection.mediaRecorder.ondataavailable = (event) => {
+                        if (event.data.size > 0) {
+                            connection.recordedChunks.push(event.data);
+                        }
+                    };
+                    
+                    connection.mediaRecorder.onstop = () => {
+                        const blob = new Blob(connection.recordedChunks, { type: 'video/webm' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `recording_${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        connection.recordedChunks = [];
+                    };
+                    
+                    connection.mediaRecorder.start(1000); // 每秒一个数据块
+                    updateStatus('录制已开始');
+                    document.getElementById('btnRecord').textContent = '停止录制';
+                } else {
+                    // 如果正在录制，则停止录制
+                    connection.mediaRecorder.stop();
+                    connection.mediaRecorder = null;
+                    updateStatus('录制已停止');
+                    document.getElementById('btnRecord').textContent = '开始录制';
+                }
+            } catch (err) {
+                console.error('录制失败:', err);
+                updateStatus('录制失败: ' + err.message);
+            }
+        }
+
+        // 控制命令发送
+        function sendControlCommand(command) {
+            if (connection.dataChannel?.readyState === 'open') {
+                connection.dataChannel.send(JSON.stringify({
+                    type: 'control',
+                    command: command,
+                    timestamp: Date.now()
+                }));
+            }
+        }
+
+        // 断开连接
+        function disconnect() {
+            cleanup();
+            updateStatus('连接已主动断开');
+        }
+
+        // 资源清理
+        function cleanup() {
+            if (connection.ws) {
+                connection.ws.onmessage = null;
+                connection.ws.onclose = null;
+                connection.ws.onerror = null;
+                if (connection.ws.readyState === WebSocket.OPEN) {
+                    connection.ws.close();
+                }
+                connection.ws = null;
+            }
+
+            if (connection.pc) {
+                connection.pc.close();
+                connection.pc = null;
+            }
+
+            if (connection.mediaStream) {
+                connection.mediaStream.getTracks().forEach(track => track.stop());
+                connection.mediaStream = null;
+            }
+
+            updateButtonStates();
+        }
+
+        // 页面关闭处理
+        window.addEventListener('beforeunload', () => {
+            cleanup();
+        });
+    </script>
+</body>
+</html>

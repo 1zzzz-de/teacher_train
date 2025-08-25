@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WebRTC Screen and Webcam Recorder</title>
+    <style>
+    button {
+        padding: 8px 16px;
+        margin-right: 8px;
+    }
+
+    video {
+        width: 100%;
+    }
+
+    .option {
+        margin-bottom: 8px;
+    }
+
+    #media {
+        max-width: 1280px;
+        position: relative;
+    }
+
+    #video {
+        width: 100%;
+        height: auto;
+    }
+
+    #webcam {
+        position: absolute;
+        bottom: 10px;
+        right: 10px;
+        width: 200px;
+        height: 150px;
+        border: 2px solid white;
+        background-color: rgba(0,0,0,0.5);
+    }
+
+    #controls {
+        margin-top: 10px;
+    }
+
+    #status {
+        margin-top: 10px;
+        font-weight: bold;
+    }
+    </style>
+</head>
+<body>
+
+<div class="option">
+    <input id="use-stun" type="checkbox"/>
+    <label for="use-stun">使用 STUN 服务器</label>
+</div>
+<div class="option">
+    <button id="select-screen" onclick="selectScreen()">选择录制屏幕或窗口</button>
+    <span id="screen-status">未选择录制区域</span>
+</div>
+<button id="start" onclick="start()">开始</button>
+<button id="stop" style="display: none" onclick="stop()">停止</button>
+
+<div id="media">
+    <h2>媒体预览</h2>
+    <video id="video" autoplay="true" playsinline="true"></video>
+    <video id="webcam" autoplay="true" playsinline="true"></video>
+    <audio id="audio" autoplay="true"></audio>
+</div>
+
+<div id="controls">
+    <button id="record" onclick="startRecording()" style="display: none;">开始录制</button>
+    <button id="stop-record" onclick="stopRecording()" style="display: none;">停止录制</button>
+    <span id="status"></span>
+</div>
+
+<script src="client.js"></script>
+</body>
+</html>

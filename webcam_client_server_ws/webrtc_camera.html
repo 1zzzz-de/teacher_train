@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebRTC 摄像头端</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+        #videoContainer {
+            flex: 1;
+            display: flex;
+            flex-direction: row;
+            background-color: #000;
+        }
+        #localVideo {
+            flex: 1;
+            object-fit: contain;
+        }
+        #controls {
+            padding: 10px;
+            background-color: #f0f0f0;
+            text-align: center;
+        }
+        button {
+            margin: 5px;
+            padding: 8px 16px;
+            font-size: 14px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <div id="videoContainer">
+        <video id="localVideo" autoplay playsinline muted></video>
+    </div>
+    <div id="controls">
+        <select id="cameraSelect" onchange="startCamera()">
+            <option value="">选择摄像头</option>
+        </select>
+        <button onclick="startCamera()">启动摄像头</button>
+        <button onclick="startServer()">启动信令服务器</button>
+    </div>
+
+    <script>
+        // WebRTC 点对点连接
+        let peerConnection = null;
+        let ws = null;
+        let server = null;
+
+        function startCamera() {
+            const cameraSelect = document.getElementById('cameraSelect');
+            const deviceId = cameraSelect.value;
+            if (!deviceId) {
+                alert('请选择一个摄像头');
+                return;
+            }
+            navigator.mediaDevices.getUserMedia({
+                video: {
+                    deviceId: { exact: deviceId }
+                },
+                audio: false
+            }).then(stream => {
+                console.log('摄像头已启动');
+                const localVideo = document.getElementById('localVideo');
+                localVideo.srcObject = stream;
+                if (peerConnection) {
+                    stream.getTracks().forEach(track => {
+                        peerConnection.addTrack(track, stream);
+                    });
+                }
+            }).catch(err => {
+                console.error('无法访问摄像头:', err);
+                alert('无法访问摄像头，请确保浏览器支持该功能并授予权限。');
+            });
+        }
+
+        // 初始化摄像头选择列表
+        function initCameraSelect() {
+            // 首先请求摄像头权限
+            navigator.mediaDevices.getUserMedia({
+                video: true,
+                audio: false
+            }).then(stream => {
+                // 权限已授予，枚举设备
+                stream.getTracks().forEach(track => track.stop()); // 停止临时流
+                return navigator.mediaDevices.enumerateDevices();
+            }).then(devices => {
+                const cameraSelect = document.getElementById('cameraSelect');
+                cameraSelect.innerHTML = '<option value="">选择摄像头</option>'; // 清空现有选项
+                devices.forEach(device => {
+                    if (device.kind === 'videoinput') {
+                        const option = document.createElement('option');
+                        option.value = device.deviceId;
+                        option.text = device.label || `摄像头 ${device.deviceId}`;
+                        cameraSelect.appendChild(option);
+                    }
+                });
+                if (devices.filter(d => d.kind === 'videoinput').length === 0) {
+                    alert('未检测到摄像头设备，请确保摄像头已连接并可用。');
+                }
+            }).catch(err => {
+                console.error('无法枚举摄像头设备:', err);
+                alert('无法访问摄像头设备，请确保已授予摄像头权限并检查设备连接。');
+            });
+        }
+
+        // 页面加载时初始化摄像头选择列表
+        window.onload = initCameraSelect;
+
+        function startServer() {
+            // 模拟信令服务器，监听 WebSocket 连接
+            // 注意：实际应用中需要一个真正的服务器，这里仅用于演示
+            console.log('启动信令服务器，监听端口 3000');
+            // 假设使用的是本地 WebSocket 服务器
+            ws = new WebSocket('ws://localhost:3000');
+
+            ws.onopen = () => {
+                console.log('信令服务器连接成功');
+                createPeerConnection();
+            };
+
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    if (data.type === 'offer') {
+                        console.log('收到 PC 端 Offer');
+                        peerConnection.setRemoteDescription(new RTCSessionDescription({
+                            type: 'offer',
+                            sdp: data.sdp
+                        })).then(() => {
+                            return peerConnection.createAnswer();
+                        }).then(answer => {
+                            return peerConnection.setLocalDescription(answer);
+                        }).then(() => {
+                            console.log('发送 Answer 到 PC 端');
+                            ws.send(JSON.stringify({
+                                type: 'answer',
+                                sdp: peerConnection.localDescription.sdp
+                            }));
+                        }).catch(err => {
+                            console.error('处理 Offer 时出错:', err);
+                        });
+                    } else if (data.type === 'candidate') {
+                        console.log('收到 PC 端 ICE Candidate');
+                        const candidateData = data.candidate;
+                        const candidate = new RTCIceCandidate({
+                            candidate: candidateData.candidate,
+                            sdpMid: candidateData.sdpMid,
+                            sdpMLineIndex: candidateData.sdpMLineIndex
+                        });
+                        peerConnection.addIceCandidate(candidate);
+                    }
+                } catch (err) {
+                    console.error('处理信令消息时出错:', err);
+                }
+            };
+
+            ws.onclose = () => {
+                console.log('信令服务器断开连接');
+                ws = null;
+            };
+
+            ws.onerror = (err) => {
+                console.error('信令服务器连接错误:', err);
+                alert('无法启动信令服务器，请检查网络连接。');
+            };
+        }
+
+        function createPeerConnection() {
+            const config = {
+                iceServers: [
+                    { urls: 'stun:stun.l.google.com:19302' }
+                ]
+            };
+            peerConnection = new RTCPeerConnection(config);
+
+            peerConnection.onicecandidate = (event) => {
+                if (event.candidate) {
+                    console.log('发送 ICE Candidate 到 PC 端');
+                    if (ws) {
+                        const candidateData = {
+                            candidate: event.candidate.candidate,
+                            sdpMid: event.candidate.sdpMid,
+                            sdpMLineIndex: event.candidate.sdpMLineIndex
+                        };
+                        ws.send(JSON.stringify({
+                            type: 'candidate',
+                            candidate: candidateData
+                        }));
+                    }
+                }
+            };
+
+            // 获取摄像头流并添加轨道
+            const cameraSelect = document.getElementById('cameraSelect');
+            const deviceId = cameraSelect.value;
+            if (deviceId) {
+                navigator.mediaDevices.getUserMedia({
+                    video: {
+                        deviceId: { exact: deviceId }
+                    },
+                    audio: false
+                }).then(stream => {
+                    console.log('添加摄像头流到 WebRTC 连接');
+                    stream.getTracks().forEach(track => {
+                        peerConnection.addTrack(track, stream);
+                    });
+                    const localVideo = document.getElementById('localVideo');
+                    localVideo.srcObject = stream;
+                }).catch(err => {
+                    console.error('无法访问摄像头:', err);
+                });
+            } else {
+                console.log('未选择摄像头，等待用户选择');
+            }
+        }
+
+        // 程序结束时释放资源
+        window.onbeforeunload = () => {
+            if (peerConnection) peerConnection.close();
+            if (ws) ws.close();
+        };
+    </script>
+</body>
+</html>

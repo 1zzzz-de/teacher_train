@@ -1,0 +1,20 @@
+{
+    "name": "webrtc-camera-client",
+    "version": "1.0.0",
+    "description": "WebRTC client for camera device to send processed video stream to PC",
+    "main": "webrtc_camera.js",
+    "scripts": {
+      "start": "node webrtc_camera.js"
+    },
+    "dependencies": {
+      "wrtc": "latest",
+      "ws": "latest",
+      "express": "latest",
+      "opencv4nodejs-prebuilt": "latest",
+      "@mediapipe/selfie_segmentation": "latest",
+      "numpy": "latest"
+    },
+    "author": "",
+    "license": "ISC"
+  }
+  
